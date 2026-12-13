@@ -20,16 +20,13 @@ NEWSPIDER_MODULE = 'xsscrapy.spiders'
 # 100 (first): Make sure there's no duplicate requests that have some value changed
 # 200 (second): Make sure there's a random working User-Agent header set if that value's not injected with the test string
 DOWNLOADER_MIDDLEWARES = {'xsscrapy.middlewares.InjectedDupeFilter': 100,
-                          'xsscrapy.middlewares.RandomUserAgentMiddleware': 200,
-                          'scrapy.downloadermiddlewares.httpauth.HttpAuthMiddleware': 300}
+                          'xsscrapy.middlewares.RandomUserAgentMiddleware': 200}
 
 COOKIES_ENABLED = True
 #COOKIES_DEBUG = True
 
-# Prevent duplicate link crawling
-# Bloom filters are way more memory efficient than just a hash lookup
-DUPEFILTER_CLASS = 'xsscrapy.bloomfilters.BloomURLDupeFilter'
-#DUPEFILTER_CLASS = 'scrapy.dupefilter.RFPDupeFilter'
+# Use Scrapy's supported request fingerprinting instead of the obsolete C extension.
+DUPEFILTER_CLASS = 'scrapy.dupefilters.RFPDupeFilter'
 
 ITEM_PIPELINES = {'xsscrapy.pipelines.XSSCharFinder':100}
 
@@ -37,6 +34,3 @@ ITEM_PIPELINES = {'xsscrapy.pipelines.XSSCharFinder':100}
 #FEED_URI = 'example.txt'
 
 CONCURRENT_REQUESTS = 30
-
-# If you get bloom filter problems, increase this number
-bloomfilterSize = 300000

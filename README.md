@@ -1,74 +1,82 @@
 xsscrapy
 ========
 
-Fast, thorough, XSS/SQLi spider. Give it a URL and it'll test every link it finds for cross-site scripting and some SQL injection vulnerabilities. See FAQ for more details about SQLi detection.
+A Scrapy-based web application checker for reflected XSS and database error messages. It sends test inputs to pages, URL parameters, forms, and selected headers; it does not execute JavaScript or test blind SQL injection.
 
+**Authorization:** only scan systems that you own or have explicit permission to test. The tool accepts HTTP(S) domain names, IPv4 addresses, IPv6 addresses, and loopback addresses.
 
-From within the main folder run:
+## Install on Windows / Python 3.14
 
-```shell
-./xsscrapy.py -u http://example.com
+Open PowerShell in the repository directory:
+
+```powershell
+cd "C:\path\to\xsscrapy"
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python .\xsscrapy.py --help
 ```
 
+If PowerShell prevents environment activation, either allow it for the current terminal with `Set-ExecutionPolicy -Scope Process Bypass`, or call the venv interpreter directly as `.\.venv\Scripts\python.exe`.
 
-If you wish to login then crawl:
-```shell
-./xsscrapy.py -u http://example.com/login_page -l loginname
+## Run a scan
+
+Start a local web application first. For example, with PHP installed, serve the included test pages in a separate PowerShell window:
+
+```powershell
+cd "C:\path\to\xsscrapy"
+php -S 127.0.0.1:8080 -t tests
 ```
 
-If you wish to login with HTTP Basic Auth then crawl:
-```shell
-./xsscrapy.py -u http://example.com/login_page -l loginname --basic
+In the repository window, activate the environment and scan an authorized target:
+
+```powershell
+python .\xsscrapy.py -u "https://example.com/"
 ```
 
-If you wish to use cookies:
-```shell
-./xsscrapy.py -u http://example.com/login_page --cookie "SessionID=abcdef1234567890"
+To scan a text file containing one authorized URL or hostname per line:
+
+```powershell
+python .\xsscrapy.py -i "C:\Users\you\authorized-subdomains.txt"
 ```
 
-If you wish to limit simultaneous connections to 20: 
-```shell
-./xsscrapy.py -u http://example.com -c 20
+Bare hostnames are treated as HTTPS URLs. Blank lines and lines beginning with `#` are ignored. Duplicate targets are scanned once. Each target is scanned in a separate process, and reports are created only for targets that produce findings.
+
+Other supported options:
+
+```powershell
+# Login form (prompts for the password if -p is omitted)
+python .\xsscrapy.py -u "https://example.com/login" -l "username"
+
+# HTTP Basic Auth
+python .\xsscrapy.py -u "https://example.com/" -l "username" --basic
+
+# Supply a cookie
+python .\xsscrapy.py -u "https://example.com/" --cookie "SessionID=value"
+
+# Request rate per minute (0 disables throttling; throttled requests run one at a time)
+python .\xsscrapy.py -u "https://example.com/" -c 4 -r 60
+
+# Apply the same credentials and limits to every target in a file
+python .\xsscrapy.py -i "C:\Users\you\authorized-subdomains.txt" -l "username" -p "password" -r 60
 ```
 
-If you want to rate limit to 60 requests per minute: 
-```shell
-./xsscrapy.py -u http://example.com/ -r 60
+Findings are written to a file named for the target host, such as `example.com.txt`, in the current working directory. Results are indications for manual verification, not proof of exploitability.
+
+## Tests
+
+Run the Python unit tests with:
+
+```powershell
+python -m unittest discover -s tests
 ```
-
-
-XSS vulnerabilities are reported in xsscrapy-vulns.txt
-
-
-Dependencies
--------
-``` shell
-wget -O -u https://bootstrap.pypa.io/get-pip.py
-python get-pip.py
-pip install -r requirements.txt
-```
-May need additional libraries depending on OS.
-libxml2
-libxslt
-zlib
-libffi
-openssl (sometimes libssl-dev)
-
-Tests
--------
-* Cookies
-* User-Agent
-* Referer
-* URL variables
-* End of URL
-* URL path
-* Forms both hidden and explicit
 
 FAQ
 -------
 
-* If it gives an error : ```ImportError: cannot import name LinkExtractor```. This means that you don't have the latest version of scrapy. You can install it using: ```sudo pip install --upgrade scrapy```.
-* It's called XSScrapy, so why SQL injection detection too? There is overlap between dangerous XSS chars and dangerous SQL injection characters, namely single and double quotes. Detecting SQL injection errors in a response is also simple and nonCPU-intensive. So although 99% of this script is strongly geared toward high and accurate detection of XSS adding simple SQL injection detection through error message discovery is a simple and effective addition. This script will not test for blind sql injection. Error messages it looks for come straight from w3af's sqli audit plugin.
+* The scanner tests for reflected XSS indicators and newly introduced SQL error messages. It does not execute browser JavaScript or test blind SQL injection.
+* The crawler follows links and form actions within the target domain. Only HTTP(S) URLs are accepted.
 
 License
 -------
