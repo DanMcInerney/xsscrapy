@@ -3,32 +3,49 @@
 # Don't forget to add your pipeline to the ITEM_PIPELINES setting
 # See: http://doc.scrapy.org/en/latest/topics/item-pipeline.html
 from scrapy.exceptions import DropItem
-from html.parser import HTMLParser
+from html import unescape
 from xsscrapy.items import vuln#, inj_resp
 import re
 import lxml.etree
 import lxml.html
-from lxml.html import soupparser, fromstring
-import itertools
+from urllib.parse import unquote_plus, urlparse
+from pathlib import Path
 #from IPython import embed
-from socket import gaierror, gethostbyname
-from urllib.parse import urlparse
-from logging import CRITICAL, ERROR, WARNING, INFO, DEBUG
+import logging
+from logging import INFO
+
+logger = logging.getLogger(__name__)
 
 class XSSCharFinder(object):
     def __init__(self):
         self.url_param_xss_items = []
+        self.finding_count = 0
 
     def get_filename(self, url):
         filename = 'xsscrapy-vulns.txt'
-        up = urlparse(url).netloc.replace('www.', '').split(':')[0]
-        if up:
-            filename = up + '.txt'
+        host = urlparse(url).hostname
+        if host == '::1':
+            filename = 'ipv6-loopback.txt'
+        elif host and ':' in host:
+            filename = 'ipv6-' + host.replace(':', '-') + '.txt'
+        elif host:
+            filename = host + '.txt'
             
         return filename
         
     def open_spider(self, spider):
         self.filename = self.get_filename(spider.url)
+        self.finding_count = 0
+
+    def close_spider(self, spider):
+        if self.finding_count:
+            report_path = Path(self.filename).resolve()
+            print(
+                f"Scan complete: Vulnerabilities found: Yes. "
+                f"Report path: {report_path}"
+            )
+        else:
+            print("Scan complete: Vulnerabilities found: No. No report was created.")
 
     def process_item(self, item, spider):
         response = item['resp']
@@ -38,7 +55,7 @@ class XSSCharFinder(object):
         delim = meta['delim']
         param = meta['xss_param']
         resp_url = response.url
-        body = response.body
+        body = response.text
         mismatch = False
         error = None
         fuzz_payload = payload.replace(delim, '').replace(';9', '') # xss char payload
@@ -56,17 +73,6 @@ class XSSCharFinder(object):
             item = self.make_item(meta, resp_url, msg, 'N/A', None)
             self.write_to_file(item, spider)
             item = None
-
-        # Check for script tags pointing to a no longer registered domain
-        unclaimedURL = self.unclaimedURL_check(body)
-        if unclaimedURL:
-            msg = 'Found non-registered domain in script tag! Non-registered URL: %s' % unclaimedURL
-            with open(self.filename, 'a+') as f:
-                f.write('\n')
-                f.write('URL: '+resp_url+'\n')
-                spider.log('    URL: '+resp_url+'\n', level=INFO)
-                f.write(msg+'\n')
-                spider.log('    '+msg+'\n', level=INFO)
 
         # Now that we've checked for SQLi, we can lowercase the body
         body = body.lower()
@@ -96,7 +102,10 @@ class XSSCharFinder(object):
                         if item:
                             item = self.url_item_filtering(item, spider)
                             if mismatch:
-                                item['error'] = 'Mismatch: html parsed vs regex parsed injections, %d vs %d. Higher chance of false positive' % (len(injections), len(full_matches))
+                                item['error'] = (
+                                    'Mismatch: html parsed vs regex parsed injections, %d vs %d. '
+                                    'Higher chance of false positive'
+                                ) % (len(lxml_injs), len(re_matches))
                             self.write_to_file(item, spider)
                             return item
                 except TypeError:
@@ -213,20 +222,6 @@ class XSSCharFinder(object):
         #for e in SQL_errors:
         #    if e in body and e not in orig_body:
         #        return e
-
-    def unclaimedURL_check(self, body):
-        tree = fromstring(body)
-        scriptURLs = tree.xpath('//script/@src')
-        for url in scriptURLs:
-            parser = urlparse(url)
-            domain = parser.netloc
-            try:
-                gethostbyname(domain)
-                resolved = True
-            except gaierror:
-                resolved = False
-            if resolved == False:
-                return url
 
     def xss_logic(self, injection, meta, resp_url, error):
         ''' XSS logic. Returns None if vulnerability not found 
@@ -390,7 +385,7 @@ class XSSCharFinder(object):
         if len(attr_split_lines) > 1:
             attr_split_line = attr + attr_split_lines[1]
             # match starts with =, then find any amount of space (nongreedy with ?) until either ' or "
-            attr_quote = re.search('=\s*?(\'|")', attr_split_line)
+            attr_quote = re.search(r'=\s*?(\'|")', attr_split_line)
             if attr_quote:
                 attr_quote = attr_quote.group(1)
             else:
@@ -605,10 +600,10 @@ class XSSCharFinder(object):
             # new bugs so that is not an option at this point in time
             doc = lxml.html.fromstring(body, base_url=resp_url)
         except lxml.etree.ParserError:
-            self.log('ParserError from lxml on %s' % resp_url)
+            logger.warning('ParserError from lxml on %s', resp_url)
             return
         except lxml.etree.XMLSyntaxError:
-            self.log('XMLSyntaxError from lxml on %s' % resp_url)
+            logger.warning('XMLSyntaxError from lxml on %s', resp_url)
             return
         return doc
         #try:
@@ -655,7 +650,9 @@ class XSSCharFinder(object):
                     attr_val = attrs_attrvals[a]
             # I don't think this is necessary now that we use lxml.html.soupparse.fromstring rather than lxml.html.fromstring
             else:
-                spider.log("Error: Possible broken HTML. Lxml failed to find the attribute. twitter.com/?q=[payload] is an example.")
+                logger.warning(
+                    "Possible broken HTML: lxml failed to find an attribute in a reflected injection."
+                )
                 continue
             # If it's an attribute inj then the tag will always be "<tag "
             # If it's an injection in a comment or between tags
@@ -723,7 +720,9 @@ class XSSCharFinder(object):
 
         #If injection is inside script tag, remove the escaped chars
         if tag == 'script' or attr in self.event_attributes():
-           ref_chars = ref_chars.replace("\\'", "").replace('\\"', '').replace('\;', '').replace('\\>', '').replace('\\<', '').replace('\\/', '')
+           ref_chars = (ref_chars.replace("\\'", "").replace('\\"', "")
+                        .replace(r'\;', '').replace(r'\>', '')
+                        .replace(r'\<', '').replace(r'\/', ''))
 
         for c in fuzz_chars:
             if c in ref_chars:
@@ -756,7 +755,7 @@ class XSSCharFinder(object):
         if len(copy_attrs_attrvals) > 1:
             attr_places = {}
             for attr in copy_attrs_attrvals:
-                attrs_found = [x.end() for x in re.finditer(attr+'\s?=', line)]
+                attrs_found = [x.end() for x in re.finditer(re.escape(attr) + r'\s?=', line)]
                 attr_places[max(attrs_found)] = attr
              # Get the attribute from the higher numbered key within attr_places
             closest_attr = attr_places[max(attr_places)]
@@ -929,11 +928,11 @@ class XSSCharFinder(object):
     def unescape_payload(self, payload):
         ''' Unescape the various payload encodings (html and url encodings)'''
         if '%' in payload:
-            payload = urllib.unquote_plus(payload)
+            payload = unquote_plus(payload)
             #if '%' in payload: # in case we ever add double url encoding like %2522 for dub quote
-            #    payload = urllib.unquote_plus(payload)
+            #    payload = unquote_plus(payload)
         # only html-encoded payloads will have & in them
-        payload = HTMLParser.HTMLParser().unescape(payload)
+        payload = unescape(payload)
 
         return payload
 
@@ -1022,8 +1021,9 @@ class XSSCharFinder(object):
             spider.log('    Injection point: '+item['xss_param'], level=INFO)
 
             if 'sugg_payloads' in item:
-                f.write('Possible payloads: '+item['sugg_payloads']+'\n')
-                spider.log('    Possible payloads: '+item['sugg_payloads'], level=INFO)
+                suggested = ', '.join(item['sugg_payloads'])
+                f.write('Possible payloads: '+suggested+'\n')
+                spider.log('    Possible payloads: '+suggested, level=INFO)
 
             # Cut off the line at 500
             #f.write('Line: '+item['line'][-500:]+'\n')
@@ -1033,4 +1033,6 @@ class XSSCharFinder(object):
             if 'error' in item:
                 f.write('Error: '+item['error']+'\n')
                 spider.log('    Error: '+item['error'], level=INFO)
+
+        self.finding_count += 1
 

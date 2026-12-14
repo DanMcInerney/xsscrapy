@@ -3,22 +3,13 @@
 from scrapy.linkextractors import LinkExtractor
 from scrapy.spiders import CrawlSpider, Rule
 from scrapy.http import FormRequest, Request
-from scrapy.selector import Selector
 from xsscrapy.items import inj_resp
 from xsscrapy.loginform import fill_login_form
-from urlparse import urlparse, parse_qsl, urljoin, urlunparse, urlunsplit
-
-from scrapy.http.cookies import CookieJar
-from cookielib import Cookie
-
-from lxml.html import soupparser, fromstring
+from xsscrapy.scope import validate_http_url
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse, urlunparse
 import lxml.etree
 import lxml.html
-import urllib
 import re
-import sys
-import cgi
-import requests
 import string
 import random
 
@@ -29,7 +20,7 @@ __author__ = 'Dan McInerney danhmcinerney@gmail.com'
 class XSSspider(CrawlSpider):
     name = 'xsscrapy'
     # Scrape 404 pages too
-    handle_httpstatus_list = [x for x in xrange(0,300)]+[x for x in xrange(400,600)]
+    handle_httpstatus_list = list(range(0, 300)) + list(range(400, 600))
 
 
     rules = (Rule(LinkExtractor(), callback='parse_resp', follow=True), )
@@ -37,10 +28,13 @@ class XSSspider(CrawlSpider):
     def __init__(self, *args, **kwargs):
         # run using: scrapy crawl xss_spider -a url='http://example.com'
         super(XSSspider, self).__init__(*args, **kwargs)
-        self.start_urls = [kwargs.get('url')]
+        target_url = kwargs.get('url')
+        if not target_url:
+            raise ValueError("An authorized target URL is required.")
+        validate_http_url(target_url)
+        self.start_urls = [target_url]
         hostname = urlparse(self.start_urls[0]).hostname
-        # With subdomains
-        self.allowed_domains = [hostname] # adding [] around the value seems to allow it to crawl subdomain of value
+        self.allowed_domains = [hostname]
         self.delim = '1zqj'
         # semi colon goes on end because sometimes it cuts stuff off like
         # gruyere or the second cookie delim
@@ -65,7 +59,7 @@ class XSSspider(CrawlSpider):
 
         # If password is not set and login user is then get password, otherwise set it
         if kwargs.get('pw') == 'None' and self.login_user is not None:
-            self.login_pass = raw_input("Please enter the password: ")
+            self.login_pass = input("Please enter the password: ")
         else:
             self.login_pass = kwargs.get('pw')
 
@@ -90,35 +84,37 @@ class XSSspider(CrawlSpider):
         return reqs
 
     #### Handle logging in if username and password are given as arguments ####
-    def start_requests(self):
+    async def start(self):
         ''' If user and pw args are given, pass the first response to the login handler
             otherwise pass it to the normal callback function '''
         if self.login_user and self.login_pass:
             if self.basic_auth == 'true':
                 # Take out the callback arg so crawler falls back to the rules' callback
                 if self.login_cookie_key and self.login_cookie_value:
-                    yield Request(url=self.start_urls[0], cookies={self.login_cookie_key: self.login_cookie_value})
+                    yield Request(url=self.start_urls[0], cookies={self.login_cookie_key: self.login_cookie_value},
+                                  dont_filter=True)
                 else:
-                    yield Request(url=self.start_urls[0])
+                    yield Request(url=self.start_urls[0], dont_filter=True)
             else:
                 if self.login_cookie_key and self.login_cookie_value:
                     yield Request(url=self.start_urls[0],
                                   cookies={self.login_cookie_key: self.login_cookie_value},
-                                  callback=self.login)
+                                  callback=self.login, dont_filter=True)
                 else:
-                    yield Request(url=self.start_urls[0], callback=self.login)
+                    yield Request(url=self.start_urls[0], callback=self.login, dont_filter=True)
         else:
             # Take out the callback arg so crawler falls back to the rules' callback
             if self.login_cookie_key and self.login_cookie_value:
-                yield Request(url=self.start_urls[0], cookies={self.login_cookie_key: self.login_cookie_value})
+                yield Request(url=self.start_urls[0], cookies={self.login_cookie_key: self.login_cookie_value},
+                              dont_filter=True)
             else:
-                yield Request(url=self.start_urls[0])
+                yield Request(url=self.start_urls[0], dont_filter=True)
 
     def login(self, response):
         ''' Fill out the login form and return the request'''
         self.log('Logging in...')
         try:
-            args, url, method = fill_login_form(response.url, response.body, self.login_user, self.login_pass)
+            args, url, method = fill_login_form(response.url, response.text, self.login_user, self.login_pass)
             return FormRequest(url,
                               method=method,
                               formdata=args,
@@ -131,7 +127,7 @@ class XSSspider(CrawlSpider):
 
     def confirm_login(self, response):
         ''' Check that the username showed up in the response page '''
-        if self.login_user.lower() in response.body.lower():
+        if self.login_user.lower() in response.text.lower():
             self.log('Successfully logged in (or, at least, the username showed up in the response html)')
             return Request(url=self.start_urls[0], dont_filter=True)
         else:
@@ -142,7 +138,7 @@ class XSSspider(CrawlSpider):
     def robot_parser(self, response):
         ''' Parse the robots.txt file and create Requests for the disallowed domains '''
         disallowed_urls = set([])
-        for line in response.body.splitlines():
+        for line in response.text.splitlines():
             if 'disallow: ' in line.lower():
                 try:
                     address = line.split()[1]
@@ -161,7 +157,7 @@ class XSSspider(CrawlSpider):
         Checks for XSS in headers and url'''
         reqs = []
         orig_url = response.url
-        body = response.body
+        body = response.text
         parsed_url = urlparse(orig_url)
         # parse_qsl rather than parse_qs in order to preserve order
         # will always return a list
@@ -248,7 +244,7 @@ class XSSspider(CrawlSpider):
 
         url = None
         for i in all_frames:
-            if type(i) == unicode:
+            if isinstance(i, str):
                 i = str(i).strip()
             # Nonrelative path
             if '://' in i:
@@ -333,7 +329,6 @@ class XSSspider(CrawlSpider):
 
         reqs = [Request(url,
                         meta={'xss_place':'header',
-                              'cookiejar':CookieJar(),
                               'xss_param':xss_param,
                               'orig_url':url,
                               'payload':payload,
@@ -364,7 +359,7 @@ class XSSspider(CrawlSpider):
                 payload = query[2]
                                            # scheme       #netlo         #path          #params        #query (url params) #fragment
                 payloaded_url = urlunparse((parsed_url[0], parsed_url[1], parsed_url[2], parsed_url[3], query_str, parsed_url[5]))
-                payloaded_url = urllib.unquote(payloaded_url)
+                payloaded_url = unquote(payloaded_url)
                 payloaded_urls.append((payloaded_url, params, payload))
 
             # Payload the URL path
@@ -393,7 +388,7 @@ class XSSspider(CrawlSpider):
             path = path + '/' + payload + '/'
                                     #scheme, netloc, path, params, query (url params), fragment
         payloaded_url = urlunparse((parsed_url[0], parsed_url[1], path, parsed_url[3], parsed_url[4], parsed_url[5]))
-        payloaded_url = urllib.unquote(payloaded_url)
+        payloaded_url = unquote(payloaded_url)
         payloaded_data = (payloaded_url, 'URL path', payload)
 
         return payloaded_data
@@ -407,7 +402,7 @@ class XSSspider(CrawlSpider):
         changed_params = []
         modified = False
         # Create a list of lists where num of lists = len(params)
-        for x in xrange(0, len(url_params)):
+        for _ in range(len(url_params)):
             single_url_params = []
 
             # Make the payload
@@ -429,7 +424,7 @@ class XSSspider(CrawlSpider):
                     single_url_params.append(p)
 
             # Add the modified, urlencoded params to the master list
-            new_payloaded_params.append((urllib.urlencode(single_url_params), modified, payload))
+            new_payloaded_params.append((urlencode(single_url_params), modified, payload))
             # Reset the changed parameter tracker
             modified = False
 
@@ -441,7 +436,7 @@ class XSSspider(CrawlSpider):
         """
         Make the payload with a unique delim
         """
-        two_rand_letters = random.choice(string.lowercase) + random.choice(string.lowercase)
+        two_rand_letters = random.choice(string.ascii_lowercase) + random.choice(string.ascii_lowercase)
         delim_str = self.delim + two_rand_letters
         payload = delim_str + self.test_str + delim_str + ';9'
         return payload
@@ -467,8 +462,8 @@ class XSSspider(CrawlSpider):
         if netloc and protocol and path:
             for payload in modded_params:
                 for params in modded_params[payload]:
-                    joinedParams = urllib.urlencode(params, doseq=1) # doseq maps the params back together
-                    newURL = urllib.unquote(protocol+netloc+path+'?'+joinedParams)
+                    joinedParams = urlencode(params, doseq=1) # doseq maps the params back together
+                    newURL = unquote(protocol+netloc+path+'?'+joinedParams)
 
                     # Prevent nonpayloaded URLs
                     if self.test_str not in newURL:
@@ -509,7 +504,7 @@ class XSSspider(CrawlSpider):
         # This preserves the order of the URL parameters and will also
         # test each parameter individually instead of all at once
         allModdedParams[payload] = []
-        for x in xrange(0, len(params)):
+        for _ in range(len(params)):
             for p in params:
                 param = p[0]
                 value = p[1]
